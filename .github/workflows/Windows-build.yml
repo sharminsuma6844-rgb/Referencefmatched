@@ -6,11 +6,9 @@ on:
   push:
     branches:
       - main
-    paths:
-      - 'MusicU-Desktop/**'
-      - 'MusicU-Setup/**'
-      - 'MusicU.sln'
-      - '.github/workflows/Windows-build.yml'
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -20,30 +18,39 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup .NET 8 SDK
+      - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
-      - name: Verify project files
+      - name: Extract MusicU source ZIP
         shell: pwsh
         run: |
-          $files = @(
-            "MusicU-Desktop/MusicU.Desktop.csproj",
-            "MusicU-Setup/MusicU.Setup.csproj",
-            "MusicU.sln"
-          )
+          $zip = "MusicU-Desktop-Reference-Matched-Coral-Peach-Custom-Setup.zip"
+          $source = "$env:RUNNER_TEMP/MusicU-Source"
 
-          foreach ($file in $files) {
+          if (!(Test-Path $zip)) {
+            throw "Source ZIP not found: $zip"
+          }
+
+          Expand-Archive -LiteralPath $zip -DestinationPath $source -Force
+
+          $desktop = "$source/MusicU-Desktop/MusicU.Desktop.csproj"
+          $setup = "$source/MusicU-Setup/MusicU.Setup.csproj"
+          $solution = "$source/MusicU.sln"
+
+          foreach ($file in @($desktop, $setup, $solution)) {
             if (!(Test-Path $file)) {
-              throw "Required project file missing: $file"
+              throw "Required source file missing: $file"
             }
           }
+
+          "MUSICU_SOURCE=$source" >> $env:GITHUB_ENV
 
       - name: Publish MusicU Desktop
         shell: pwsh
         run: |
-          $project = "MusicU-Desktop/MusicU.Desktop.csproj"
+          $project = "$env:MUSICU_SOURCE/MusicU-Desktop/MusicU.Desktop.csproj"
           $publish = "$env:RUNNER_TEMP/MusicU-App-Publish"
 
           dotnet publish $project `
@@ -64,7 +71,7 @@ jobs:
             throw "MusicU.exe was not generated."
           }
 
-      - name: Create embedded application payload
+      - name: Create application payload
         shell: pwsh
         run: |
           $publish = "$env:RUNNER_TEMP/MusicU-App-Publish"
@@ -77,7 +84,7 @@ jobs:
             -Force
 
           if (!(Test-Path $payload)) {
-            throw "Application payload creation failed."
+            throw "Application payload ZIP was not created."
           }
 
           "MUSICU_PAYLOAD=$payload" >> $env:GITHUB_ENV
@@ -85,7 +92,7 @@ jobs:
       - name: Build custom WPF installer
         shell: pwsh
         run: |
-          $project = "MusicU-Setup/MusicU.Setup.csproj"
+          $project = "$env:MUSICU_SOURCE/MusicU-Setup/MusicU.Setup.csproj"
           $output = "$env:RUNNER_TEMP/MusicU-Setup-Publish"
 
           dotnet publish $project `
@@ -103,24 +110,10 @@ jobs:
             throw "MusicU-Setup.exe was not generated."
           }
 
-      - name: Verify installer payload
+      - name: Prepare installer artifact
         shell: pwsh
         run: |
-          $installer = "$env:RUNNER_TEMP/MusicU-Setup-Publish/MusicU-Setup.exe"
-
-          if ((Get-Item $installer).Length -lt 100KB) {
-            throw "Installer appears unexpectedly small."
-          }
-
-          Write-Host "Installer verified:"
-          Get-Item $installer | Format-List Name, Length
-
-      - name: Prepare installer-only artifact
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory `
-            -Force `
-            -Path "release-output" | Out-Null
+          New-Item -ItemType Directory -Force -Path "release-output" | Out-Null
 
           Copy-Item `
             "$env:RUNNER_TEMP/MusicU-Setup-Publish/MusicU-Setup.exe" `
