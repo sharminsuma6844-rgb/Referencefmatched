@@ -1,0 +1,101 @@
+
+name: MusicU Custom Windows Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'MusicU-Desktop/**'
+      - 'MusicU-Setup/**'
+      - 'MusicU.sln'
+      - '.github/workflows/Windows-build.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore and publish MusicU Desktop
+        shell: pwsh
+        run: |
+          $project = "MusicU-Desktop/MusicU.Desktop.csproj"
+          $publish = Join-Path $env:RUNNER_TEMP "MusicU-App-Publish"
+
+          dotnet restore $project
+
+          dotnet publish $project -c Release -r win-x64 --self-contained true `
+            -p:EnableWindowsTargeting=true `
+            -p:PublishTrimmed=false `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o $publish
+
+          if (!(Test-Path (Join-Path $publish "MusicU.exe"))) {
+            throw "MusicU.exe was not generated."
+          }
+
+      - name: Create embedded application payload
+        shell: pwsh
+        run: |
+          $publish = Join-Path $env:RUNNER_TEMP "MusicU-App-Publish"
+          $payload = Join-Path $env:RUNNER_TEMP "MusicU.Payload.zip"
+
+          Compress-Archive -Path (Join-Path $publish "*") `
+            -DestinationPath $payload -CompressionLevel Optimal -Force
+
+          if (!(Test-Path $payload)) {
+            throw "The application payload was not created."
+          }
+
+          "MUSICU_PAYLOAD=$payload" >> $env:GITHUB_ENV
+
+      - name: Build custom WPF installer
+        shell: pwsh
+        run: |
+          $project = "MusicU-Setup/MusicU.Setup.csproj"
+          $output = Join-Path $env:RUNNER_TEMP "MusicU-Setup-Publish"
+
+          dotnet restore $project
+
+          dotnet publish $project -c Release `
+            -p:PayloadPath="$env:MUSICU_PAYLOAD" `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o $output
+
+          $installer = Join-Path $output "MusicU-Setup.exe"
+
+          if (!(Test-Path $installer)) {
+            throw "MusicU-Setup.exe was not generated."
+          }
+
+      - name: Prepare installer-only release
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "MusicU-Setup-Publish"
+
+          New-Item -ItemType Directory -Force -Path "release-output" | Out-Null
+
+          Copy-Item (Join-Path $output "MusicU-Setup.exe") `
+            "release-output/MusicU-Setup.exe" -Force
+
+          Get-Item "release-output/MusicU-Setup.exe" |
+            Format-List Name,Length
+
+      - name: Upload MusicU installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicU-Windows-Installer
+          path: release-output/MusicU-Setup.exe
+          if-no-files-found: error
+          compression-level: 0
