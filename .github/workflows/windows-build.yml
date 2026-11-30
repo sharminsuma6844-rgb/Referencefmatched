@@ -25,36 +25,59 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Restore and publish MusicU Desktop
+      - name: Verify project files
+        shell: pwsh
+        run: |
+          $files = @(
+            "MusicU-Desktop/MusicU.Desktop.csproj",
+            "MusicU-Setup/MusicU.Setup.csproj",
+            "MusicU.sln"
+          )
+
+          foreach ($file in $files) {
+            if (!(Test-Path $file)) {
+              throw "Required project file missing: $file"
+            }
+          }
+
+      - name: Publish MusicU Desktop
         shell: pwsh
         run: |
           $project = "MusicU-Desktop/MusicU.Desktop.csproj"
-          $publish = Join-Path $env:RUNNER_TEMP "MusicU-App-Publish"
+          $publish = "$env:RUNNER_TEMP/MusicU-App-Publish"
 
-          dotnet restore $project
-
-          dotnet publish $project -c Release -r win-x64 --self-contained true `
+          dotnet publish $project `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
             -p:EnableWindowsTargeting=true `
             -p:PublishTrimmed=false `
             -p:DebugType=None `
             -p:DebugSymbols=false `
             -o $publish
 
-          if (!(Test-Path (Join-Path $publish "MusicU.exe"))) {
+          if ($LASTEXITCODE -ne 0) {
+            throw "MusicU Desktop compilation failed."
+          }
+
+          if (!(Test-Path "$publish/MusicU.exe")) {
             throw "MusicU.exe was not generated."
           }
 
       - name: Create embedded application payload
         shell: pwsh
         run: |
-          $publish = Join-Path $env:RUNNER_TEMP "MusicU-App-Publish"
-          $payload = Join-Path $env:RUNNER_TEMP "MusicU.Payload.zip"
+          $publish = "$env:RUNNER_TEMP/MusicU-App-Publish"
+          $payload = "$env:RUNNER_TEMP/MusicU.Payload.zip"
 
-          Compress-Archive -Path (Join-Path $publish "*") `
-            -DestinationPath $payload -CompressionLevel Optimal -Force
+          Compress-Archive `
+            -Path "$publish/*" `
+            -DestinationPath $payload `
+            -CompressionLevel Optimal `
+            -Force
 
           if (!(Test-Path $payload)) {
-            throw "The application payload was not created."
+            throw "Application payload creation failed."
           }
 
           "MUSICU_PAYLOAD=$payload" >> $env:GITHUB_ENV
@@ -63,34 +86,46 @@ jobs:
         shell: pwsh
         run: |
           $project = "MusicU-Setup/MusicU.Setup.csproj"
-          $output = Join-Path $env:RUNNER_TEMP "MusicU-Setup-Publish"
+          $output = "$env:RUNNER_TEMP/MusicU-Setup-Publish"
 
-          dotnet restore $project
-
-          dotnet publish $project -c Release `
+          dotnet publish $project `
+            -c Release `
             -p:PayloadPath="$env:MUSICU_PAYLOAD" `
             -p:DebugType=None `
             -p:DebugSymbols=false `
             -o $output
 
-          $installer = Join-Path $output "MusicU-Setup.exe"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Custom installer compilation failed."
+          }
 
-          if (!(Test-Path $installer)) {
+          if (!(Test-Path "$output/MusicU-Setup.exe")) {
             throw "MusicU-Setup.exe was not generated."
           }
 
-      - name: Prepare installer-only release
+      - name: Verify installer payload
         shell: pwsh
         run: |
-          $output = Join-Path $env:RUNNER_TEMP "MusicU-Setup-Publish"
+          $installer = "$env:RUNNER_TEMP/MusicU-Setup-Publish/MusicU-Setup.exe"
 
-          New-Item -ItemType Directory -Force -Path "release-output" | Out-Null
+          if ((Get-Item $installer).Length -lt 100KB) {
+            throw "Installer appears unexpectedly small."
+          }
 
-          Copy-Item (Join-Path $output "MusicU-Setup.exe") `
-            "release-output/MusicU-Setup.exe" -Force
+          Write-Host "Installer verified:"
+          Get-Item $installer | Format-List Name, Length
 
-          Get-Item "release-output/MusicU-Setup.exe" |
-            Format-List Name,Length
+      - name: Prepare installer-only artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory `
+            -Force `
+            -Path "release-output" | Out-Null
+
+          Copy-Item `
+            "$env:RUNNER_TEMP/MusicU-Setup-Publish/MusicU-Setup.exe" `
+            "release-output/MusicU-Setup.exe" `
+            -Force
 
       - name: Upload MusicU installer
         uses: actions/upload-artifact@v4
